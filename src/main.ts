@@ -102,7 +102,7 @@ function view(): { h: string; b: string; f: string } {
   if (screen.name === 'confirm') {
     const m = screen.msg
     const draft = m.draftReply ?? T.noDraft
-    const label = m.draftSource === 'gemini' ? `${T.draftAi}\n` : m.draftSource === 'template' ? `${T.draftTpl}\n` : ''
+    const label = (m.draftSource === 'gemini' || m.draftSource === 'nvidia') ? `${T.draftAi.replace('Gemini', m.draftSource === 'nvidia' ? 'NVIDIA AI' : 'Gemini')}\n` : m.draftSource === 'template' ? `${T.draftTpl}\n` : ''
     return {
       h: T.sendQ,
       b: `${T.to} ${m.sender} (${m.chat}):\n"${short(m.body, 70)}"\n\n${label}${draft}`,

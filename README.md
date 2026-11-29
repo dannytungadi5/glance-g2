@@ -93,3 +93,9 @@ Things the APIs behind Glance are missing, passed on to their teams as the hacka
 3. Even Hub SDK: a supported sign-in flow for web apps (Google sign-in does not work inside the WebView), for example a built-in pairing-code helper.
 4. Even Hub simulator: scripted microphone input, so voice flows can be tested end to end without glasses.
 5. Telegram Bot API: a read-only scope for a user's own chats. Bots only see direct messages and forwards, so full inbox filtering needs the Telegram user API, which Glance does not use.
+
+
+## AI providers, cache and rate limit (backend)
+- `GEMINI_API_KEY` (free tier) is tried first, rolling across models. `NVIDIA_API_KEY` (free build.nvidia.com key) is an optional fallback, rolling across `NVIDIA_MODELS`.
+- Answers for `/api/draft` and `/api/summary` are cached for 1 hour; a limiter keeps Gemini calls under `GEMINI_PER_MIN` (default 4) per minute.
+- Labels stay honest: no provider available gives a labeled template (draft) or "unavailable" (summary). Never a fake AI answer.

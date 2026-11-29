@@ -21,6 +21,11 @@ const BOT_TOKEN = process.env.BOT_TOKEN || ''
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || ''
 const WHISPER = process.env.WHISPER === '1'
 const SAMPLE_WAV = process.env.SAMPLE_WAV || ''
+const NVIDIA_URL = process.env.NVIDIA_URL || 'https://integrate.api.nvidia.com/v1/chat/completions'
+const NVIDIA_API_KEY = process.env.NVIDIA_API_KEY || ''
+// Rolling list: the NIM free catalog changes, so try each model in order until one answers.
+const NVIDIA_MODELS = (process.env.NVIDIA_MODELS || 'nvidia/nemotron-3.5-bolt-e4b,poolside/laguna-xs-2.1,nvidia/nemotron-3-ultra-550b-a55b').split(',')
+const GEMINI_PER_MIN = Number(process.env.GEMINI_PER_MIN || 4) // stay under the free-tier per-minute limit
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.8-flash'
 
 const mockMessages = [
@@ -150,12 +155,39 @@ async function sttGemini(wav) {
 }
 
 
-// Calls Gemini; retries on overload and falls back to the "latest flash" alias.
+// Gentle limiter: at most GEMINI_PER_MIN Gemini calls per rolling minute; waits briefly for a slot, else reports busy.
+const geminiCalls = []
+async function geminiSlot(maxWaitMs = 6000) {
+  const start = Date.now()
+  for (;;) {
+    const now = Date.now()
+    while (geminiCalls.length && now - geminiCalls[0] > 60000) geminiCalls.shift()
+    if (geminiCalls.length < GEMINI_PER_MIN) { geminiCalls.push(now); return true }
+    const wait = 60000 - (now - geminiCalls[0]) + 50
+    if (now - start + wait > maxWaitMs) return false
+    await new Promise(res => setTimeout(res, wait))
+  }
+}
+
+// Small TTL cache + in-flight dedupe so repeated taps never spend extra free-tier calls.
+const cache = new Map(), inflight = new Map()
+const CACHE_TTL = 60 * 60 * 1000
+async function cached(key, fn) {
+  const hit = cache.get(key)
+  if (hit && Date.now() - hit.at < CACHE_TTL) return { ...hit.v, cached: true }
+  if (inflight.has(key)) return inflight.get(key)
+  const p = fn().then(v => { if (v.source !== 'template' && v.source !== 'unavailable') { cache.set(key, { at: Date.now(), v }); if (cache.size > 200) cache.delete(cache.keys().next().value) } return v }).finally(() => inflight.delete(key))
+  inflight.set(key, p)
+  return p
+}
+
+// Calls Gemini; rolls across models, retries on overload.
 async function gemini(parts, maxTokens = 200) {
   const models = [GEMINI_MODEL, 'gemini-3-flash-preview', 'gemini-flash-latest']
   let lastErr = 'empty response'
   for (const model of models) {
     for (let attempt = 0; attempt < 2; attempt++) {
+      if (!(await geminiSlot())) throw new Error('gemini: busy (rate limit)')
       let r
       try { r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_API_KEY },
@@ -173,14 +205,48 @@ async function gemini(parts, maxTokens = 200) {
   throw new Error('gemini: ' + lastErr)
 }
 
+// Free NVIDIA NIM fallback (OpenAI-compatible endpoint). Only used when Gemini fails or is busy.
+async function nvidia(prompt, maxTokens = 200) {
+  if (!NVIDIA_API_KEY) throw new Error('nvidia: no key')
+  let lastErr = 'empty response'
+  for (const model of NVIDIA_MODELS) {
+    try {
+      const r = await fetch(NVIDIA_URL, {
+        method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + NVIDIA_API_KEY },
+        signal: AbortSignal.timeout(15000),
+        body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], max_tokens: maxTokens, temperature: 0.4 }),
+      })
+      const j = await r.json().catch(() => ({}))
+      const text = j?.choices?.[0]?.message?.content?.trim()
+      if (text) return text
+      lastErr = j?.error?.message || j?.detail || String(r.status)
+    } catch (e) { lastErr = e.message }
+  }
+  throw new Error('nvidia: ' + lastErr)
+}
+
+// Provider chain: Gemini first, then NVIDIA. Returns { text, source }.
+async function llm(prompt, maxTokens) {
+  if (GEMINI_API_KEY) {
+    try { return { text: await gemini([{ text: prompt }], maxTokens), source: 'gemini' } }
+    catch (e) { console.error(e.message) }
+  }
+  if (NVIDIA_API_KEY) return { text: await nvidia(prompt, maxTokens), source: 'nvidia' }
+  throw new Error('no AI provider available')
+}
+const hasAI = () => !!(GEMINI_API_KEY || NVIDIA_API_KEY)
+
 // Suggested reply: real Gemini call when a key is set; otherwise a fixed template, flagged as such.
 async function draftReply({ sender, chat, body }) {
-  if (!GEMINI_API_KEY) return { text: TEMPLATE_DRAFT, source: 'template' }
-  const text = await gemini([{ text:
+  if (!hasAI()) return { text: TEMPLATE_DRAFT, source: 'template' }
+  const prompt =
     'You write a short reply (max 20 words, same language as the message, plain text, no quotes) that the user could send to this chat message. ' +
     'Do not promise anything specific the message does not ask for.\n\n' +
-    `From: ${String(sender).slice(0, 60)} (${String(chat).slice(0, 60)})\nMessage: ${String(body).slice(0, 500)}` }], 80)
-  return { text: text.replace(/^["']|["']$/g, '').slice(0, 200), source: 'gemini' }
+    `From: ${String(sender).slice(0, 60)} (${String(chat).slice(0, 60)})\nMessage: ${String(body).slice(0, 500)}`
+  return cached('d:' + prompt, async () => {
+    const r = await llm(prompt, 80)
+    return { text: r.text.replace(/^["']|["']$/g, '').slice(0, 200), source: r.source }
+  })
 }
 
 function isPublicHttpUrl(u) {
@@ -196,15 +262,15 @@ function isPublicHttpUrl(u) {
 async function summarizeLink(body) {
   const m = String(body).match(/https?:\/\/[^\s)>\]]+/i)
   if (!m) throw new Error('no link in message')
-  if (!GEMINI_API_KEY) return { text: null, source: 'unavailable', url: m[0] }
+  if (!hasAI()) return { text: null, source: 'unavailable', url: m[0] }
   if (!isPublicHttpUrl(m[0])) throw new Error('link not allowed')
   const r = await fetch(m[0], { redirect: 'follow', signal: AbortSignal.timeout(8000), headers: { 'user-agent': 'GlanceBot/0.1' } })
   if (!r.ok) throw new Error('page returned ' + r.status)
   const html = (await r.text()).slice(0, 200000)
   const page = html.replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 6000)
   if (page.length < 80) throw new Error('page has no readable text')
-  const text = await gemini([{ text: 'Summarize this web page in exactly 3 short numbered points (max 15 words each). Plain text.\n\n' + page }], 500)
-  return { text, source: 'gemini', url: m[0] }
+  const prompt = 'Summarize this web page in exactly 3 short numbered points (max 15 words each). Plain text.\n\n' + page
+  return cached('s:' + prompt, async () => { const r = await llm(prompt, 500); return { text: r.text, source: r.source, url: m[0] } })
 }
 
 async function sttWhisper(wav) {
@@ -262,7 +328,7 @@ const server = http.createServer(async (req, res) => {
       const src = m || body
       if (!src.body) return json(400, { error: 'body required' })
       try { return json(200, await draftReply(src)) }
-      catch (e) { console.error(e.message); return json(200, { text: TEMPLATE_DRAFT, source: 'template', error: 'gemini failed' }) }
+      catch (e) { console.error(e.message); return json(200, { text: TEMPLATE_DRAFT, source: 'template', error: 'ai failed' }) }
     }
     if (req.url === '/api/summary' && req.method === 'POST') {
       const body = JSON.parse(await readBody(req))
@@ -276,7 +342,7 @@ const server = http.createServer(async (req, res) => {
       if (WHISPER && (wav.length > 100 || SAMPLE_WAV)) return json(200, { text: await sttWhisper(wav), stt: SAMPLE_WAV ? 'whisper-sample' : 'whisper' })
       return json(200, { text: 'OK, I\'ll update you after lunch. (mock STT)', stt: 'mock' })
     }
-    if (req.url === '/api/health') return json(200, { ok: true, telegram: !!BOT_TOKEN, gemini: !!GEMINI_API_KEY, whisper: WHISPER })
+    if (req.url === '/api/health') return json(200, { ok: true, telegram: !!BOT_TOKEN, gemini: !!GEMINI_API_KEY, nvidia: !!NVIDIA_API_KEY, cache: cache.size, whisper: WHISPER })
     json(404, { error: 'not found' })
   } catch (e) { console.error(e); json(500, { error: e.message }) }
 })

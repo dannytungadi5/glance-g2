@@ -74,6 +74,38 @@ const j = (r) => r.json()
   check('summary: unavailable without key', r.source === 'unavailable' && r.text === null)
 }
 
+
+// cache + provider fallback labels (no keys: honest template/unavailable, never cached, never fake AI)
+{
+  const post = (p, b) => fetch(BASE + p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }).then(j)
+  const a = await post('/api/draft', { body: 'Can you review the PR today?', sender: 'x', chat: 'y' })
+  const b = await post('/api/draft', { body: 'Can you review the PR today?', sender: 'x', chat: 'y' })
+  check('draft without any AI key is labeled template', a.source === 'template' && b.source === 'template')
+  const s = await post('/api/summary', { body: 'read https://example.com/a' })
+  check('summary without any AI key is unavailable, no text', s.source === 'unavailable' && s.text === null)
+  const h = await fetch(BASE + '/api/health').then(j)
+  check('health reports nvidia flag and cache size', h.nvidia === false && h.cache === 0)
+}
+
+
+// fallback provider + cache, against a local mock of the NVIDIA endpoint (Gemini key deliberately invalid)
+{
+  const { createServer } = await import('node:http')
+  let hits = 0
+  const mock = createServer((req, res) => { hits++; req.resume(); res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ choices: [{ message: { content: 'Sure, sending it now.' } }] })) })
+  await new Promise(r => mock.listen(0, '127.0.0.1', r))
+  const P2 = 8300 + Math.floor(Math.random() * 400), B2 = `http://127.0.0.1:${P2}`
+  const s2 = spawn('node', ['server.mjs'], { env: { ...process.env, PORT: String(P2), GEMINI_API_KEY: 'invalid', NVIDIA_API_KEY: 'test', NVIDIA_URL: `http://127.0.0.1:${mock.address().port}/v1/chat/completions` }, stdio: 'ignore' })
+  for (let i = 0; i < 30; i++) { try { await fetch(B2 + '/api/health'); break } catch { await sleep(300) } }
+  const post = (b) => fetch(B2 + '/api/draft', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }).then(j)
+  const a = await post({ body: 'Send me the file?', sender: 'x', chat: 'y' })
+  check('fallback: NVIDIA answers when Gemini fails, labeled nvidia', a.source === 'nvidia' && a.text === 'Sure, sending it now.', JSON.stringify(a))
+  const before = hits
+  const b = await post({ body: 'Send me the file?', sender: 'x', chat: 'y' })
+  check('cache: repeat draft served from cache, no new provider call', b.cached === true && hits === before)
+  s2.kill(); mock.close()
+}
+
 // error paths
 {
   const r = await fetch(BASE + '/api/nope')

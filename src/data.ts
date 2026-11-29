@@ -9,7 +9,7 @@ export interface GlanceMessage {
   vip: boolean
   kind: 'dm' | 'group' | 'channel' | 'watchbot'
   draftReply?: string
-  draftSource?: 'gemini' | 'template'
+  draftSource?: 'gemini' | 'nvidia' | 'template'
 }
 
 export interface Backend {
@@ -17,7 +17,7 @@ export interface Backend {
   fetchDigest(): Promise<string[]>
   sendReply(msg: GlanceMessage, text: string): Promise<void>
   transcribe(wav: Uint8Array): Promise<string>
-  draft(msg: GlanceMessage): Promise<{ text: string; source: 'gemini' | 'template' }>
+  draft(msg: GlanceMessage): Promise<{ text: string; source: 'gemini' | 'nvidia' | 'template' }>
   summarize(msg: GlanceMessage): Promise<string | null>
   filteredCount(): number
 }
@@ -102,7 +102,7 @@ export class HttpBackend implements Backend {
       body: JSON.stringify({ id: msg.id, sender: msg.sender, chat: msg.chat, body: msg.body }),
     })
     if (!r.ok) throw new Error(`draft ${r.status}`)
-    return await r.json() as { text: string; source: 'gemini' | 'template' }
+    return await r.json() as { text: string; source: 'gemini' | 'nvidia' | 'template' }
   }
   async summarize(msg: GlanceMessage) {
     const r = await fetch(`${this.base}/api/summary`, {

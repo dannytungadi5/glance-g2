@@ -64,3 +64,7 @@ Double-tap on the first card shows "Suggested reply (Gemini)" with a generated r
 link card shows a real 3-point summary of the linked page; the watchbot detail shows only the alert text
 plus "Not financial advice". 0 console errors. Gemini free tier can return 503/429, so the backend
 retries and falls back to other flash models, then to the labeled template.
+
+
+## Backend tests
+`node test-backend.mjs` now runs 26 checks, including the NVIDIA fallback and the cache against a local mock endpoint (no keys needed).
