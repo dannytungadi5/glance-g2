@@ -25,6 +25,8 @@ const NVIDIA_URL = process.env.NVIDIA_URL || 'https://integrate.api.nvidia.com/v
 const NVIDIA_API_KEY = process.env.NVIDIA_API_KEY || ''
 // Rolling list: the NIM free catalog changes, so try each model in order until one answers.
 const NVIDIA_MODELS = (process.env.NVIDIA_MODELS || 'nvidia/nemotron-3.5-bolt-e4b,poolside/laguna-xs-2.1,nvidia/nemotron-3-ultra-550b-a55b').split(',')
+const NVIDIA_PER_MIN = Number(process.env.NVIDIA_PER_MIN || 20)
+const GEMINI_BASE = process.env.GEMINI_BASE || 'https://generativelanguage.googleapis.com/v1beta'
 const GEMINI_PER_MIN = Number(process.env.GEMINI_PER_MIN || 4) // stay under the free-tier per-minute limit
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.8-flash'
 
@@ -139,8 +141,9 @@ async function telegramLoop() {
 }
 
 async function sttGemini(wav) {
-  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${GEMINI_API_KEY}`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+  if (!(await geminiSlot())) throw new Error('gemini: busy (rate limit)')
+  const r = await fetch(`${GEMINI_BASE}/models/${GEMINI_MODEL}:generateContent`, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_API_KEY },
     body: JSON.stringify({
       contents: [{ parts: [
         { inline_data: { mime_type: 'audio/wav', data: Buffer.from(wav).toString('base64') } },
@@ -155,19 +158,23 @@ async function sttGemini(wav) {
 }
 
 
-// Gentle limiter: at most GEMINI_PER_MIN Gemini calls per rolling minute; waits briefly for a slot, else reports busy.
-const geminiCalls = []
-async function geminiSlot(maxWaitMs = 6000) {
-  const start = Date.now()
-  for (;;) {
-    const now = Date.now()
-    while (geminiCalls.length && now - geminiCalls[0] > 60000) geminiCalls.shift()
-    if (geminiCalls.length < GEMINI_PER_MIN) { geminiCalls.push(now); return true }
-    const wait = 60000 - (now - geminiCalls[0]) + 50
-    if (now - start + wait > maxWaitMs) return false
-    await new Promise(res => setTimeout(res, wait))
+// Gentle limiter: at most `perMin` calls per rolling minute; waits briefly for a slot, else reports busy.
+function makeLimiter(perMin) {
+  const calls = []
+  return async function slot(maxWaitMs = 6000) {
+    const start = Date.now()
+    for (;;) {
+      const now = Date.now()
+      while (calls.length && now - calls[0] > 60000) calls.shift()
+      if (calls.length < perMin) { calls.push(now); return true }
+      const wait = 60000 - (now - calls[0]) + 50
+      if (now - start + wait > maxWaitMs) return false
+      await new Promise(res => setTimeout(res, wait))
+    }
   }
 }
+const geminiSlot = makeLimiter(GEMINI_PER_MIN)
+const nvidiaSlot = makeLimiter(NVIDIA_PER_MIN)
 
 // Small TTL cache + in-flight dedupe so repeated taps never spend extra free-tier calls.
 const cache = new Map(), inflight = new Map()
@@ -189,7 +196,7 @@ async function gemini(parts, maxTokens = 200) {
     for (let attempt = 0; attempt < 2; attempt++) {
       if (!(await geminiSlot())) throw new Error('gemini: busy (rate limit)')
       let r
-      try { r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      try { r = await fetch(`${GEMINI_BASE}/models/${model}:generateContent`, {
         method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_API_KEY },
         signal: AbortSignal.timeout(10000),
         body: JSON.stringify({ contents: [{ parts }], generationConfig: { maxOutputTokens: maxTokens + 700 } }), // headroom: Gemini 3 models spend tokens on thinking
@@ -210,6 +217,7 @@ async function nvidia(prompt, maxTokens = 200) {
   if (!NVIDIA_API_KEY) throw new Error('nvidia: no key')
   let lastErr = 'empty response'
   for (const model of NVIDIA_MODELS) {
+    if (!(await nvidiaSlot())) { lastErr = 'busy (rate limit)'; break }
     try {
       const r = await fetch(NVIDIA_URL, {
         method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + NVIDIA_API_KEY },
@@ -264,7 +272,18 @@ async function summarizeLink(body) {
   if (!m) throw new Error('no link in message')
   if (!hasAI()) return { text: null, source: 'unavailable', url: m[0] }
   if (!isPublicHttpUrl(m[0])) throw new Error('link not allowed')
-  const r = await fetch(m[0], { redirect: 'follow', signal: AbortSignal.timeout(8000), headers: { 'user-agent': 'GlanceBot/0.1' } })
+  // follow redirects by hand so every hop is checked against the public-URL rule
+  let url = m[0], r
+  for (let hop = 0; ; hop++) {
+    if (!isPublicHttpUrl(url)) throw new Error('link not allowed')
+    r = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(8000), headers: { 'user-agent': 'GlanceBot/0.1' } })
+    if (r.status >= 300 && r.status < 400 && r.headers.get('location')) {
+      if (hop >= 3) throw new Error('too many redirects')
+      url = new URL(r.headers.get('location'), url).href
+      continue
+    }
+    break
+  }
   if (!r.ok) throw new Error('page returned ' + r.status)
   const html = (await r.text()).slice(0, 200000)
   const page = html.replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 6000)
@@ -319,7 +338,7 @@ const server = http.createServer(async (req, res) => {
     if (req.url === '/api/reply' && req.method === 'POST') {
       const body = JSON.parse(await readBody(req))
       if (BOT_TOKEN && byId.has(body.id)) await tg('sendMessage', { chat_id: byId.get(body.id), text: body.text })
-      console.log(`reply ${body.id}: ${String(body.text).slice(0, 60)}`)
+      console.log(`reply ${body.id} (${String(body.text).length} chars)`)
       return json(200, { ok: true, delivered: !!(BOT_TOKEN && byId.has(body.id)) })
     }
     if (req.url === '/api/draft' && req.method === 'POST') {
@@ -348,9 +367,11 @@ const server = http.createServer(async (req, res) => {
 })
 
 function readBody(req, raw = false) {
+  const max = raw ? 2 * 1024 * 1024 : 64 * 1024 // audio can be larger than JSON
   return new Promise((resolve, reject) => {
     const chunks = []
-    req.on('data', c => chunks.push(c))
+    let size = 0
+    req.on('data', c => { size += c.length; if (size > max) { reject(new Error('body too large')); req.destroy() } else chunks.push(c) })
     req.on('end', () => resolve(raw ? Buffer.concat(chunks) : Buffer.concat(chunks).toString('utf8')))
     req.on('error', reject)
   })

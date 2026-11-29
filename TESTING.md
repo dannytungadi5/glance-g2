@@ -15,11 +15,11 @@ Result on 26 Nov 2026: passes. `dist/` builds clean, 6 modules, ~92 kB JS (~37 k
 node test-backend.mjs
 ```
 
-Spawns `server.mjs` in mock mode on a random port and checks 21 things:
+Spawns `server.mjs` in mock mode on a random port and checks 36 things:
 health flags, queue shape and VIP flags, 300-char body cap, digest lines and
 its honest mode flag, reply accepted-without-delivery in mock mode, honest STT
 backend flagging, 404 on unknown routes, 500-with-error on malformed JSON, and
-server survival after a bad request. `/api/draft` is a labeled template and `/api/summary` is "unavailable" without a key (never faked). Result on 29 Nov 2026: 21 passed, 0 failed.
+server survival after a bad request. `/api/draft` is a labeled template and `/api/summary` is "unavailable" without a key (never faked). Result on 29 Nov 2026: 36 passed, 0 failed.
 
 ## 3. Packaged app (.ehpk)
 
@@ -38,7 +38,7 @@ Produces the installable G2 package uploaded to GitHub Releases.
 Starts the backend, the Vite dev server and the official Even Hub simulator
 0.9.5 under Xvfb, then drives every gesture through the simulator's automation
 API and captures the glasses framebuffer to `shots/`. Exercises: queue walk,
-AI draft reply, voice -> STT -> confirm -> send, smart actions, channel digest,
+suggested reply, voice -> STT -> confirm -> send, smart actions, channel digest,
 and the send-error retry path. Zero console errors is the pass condition.
 
 Requirements: Linux with Xvfb and webkit2gtk-4.1 (the script notes a proot
@@ -67,4 +67,4 @@ retries and falls back to other flash models, then to the labeled template.
 
 
 ## Backend tests
-`node test-backend.mjs` now runs 26 checks, including the NVIDIA fallback and the cache against a local mock endpoint (no keys needed).
+`node test-backend.mjs` now runs 36 checks, including the NVIDIA fallback and the cache against a local mock endpoint (no keys needed).

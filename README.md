@@ -76,13 +76,13 @@ In demo mode (no BOT_TOKEN) the endpoint returns sample lines and says so:
 
 ## Status
 Submitted to the hackathon (build 52017, under review; editable until Nov 30).
-- Build page: https://dorahacks.io/build/52017
+- Build page: https://dorahacks.io/buidl/52017
 - Demo video (2:21, official simulator, live Telegram DM round-trip): https://youtu.be/HZP22OQvlUY
 - Landing: https://glance-g2.pages.dev/
 - Packaged app (.ehpk): see GitHub Releases
 Tested on the official simulator 0.9.5 via its automation API: queue, draft replies,
 voice -> STT -> send (HTTP end-to-end), smart actions, digest, error path. Zero console errors.
-Backend endpoint suite: `node test-backend.mjs` (21 checks, no keys needed). See TESTING.md.
+Backend endpoint suite: `node test-backend.mjs` (36 checks, no keys needed). See TESTING.md.
 
 ## Feature requests (APIs we used)
 

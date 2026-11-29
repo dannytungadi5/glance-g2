@@ -246,7 +246,7 @@ bridge.onEvenHubEvent(event => {
   const sysType = eventTypeOf(event.sysEvent)
   const textType = eventTypeOf(event.textEvent)
 
-  // double-tap: on queue = AI-draft reply (if drafted, else exit app);
+  // double-tap: on queue = suggested reply (if drafted, else exit app);
   // on any other screen = back to queue
   if (sysType === OsEventTypeList.DOUBLE_CLICK_EVENT || textType === OsEventTypeList.DOUBLE_CLICK_EVENT) {
     if (screen.name === 'queue') {
@@ -313,7 +313,7 @@ bridge.onEvenHubEvent(event => {
         screen = { name: 'action', msg: m, action: act }; void render()
         if (act.kind === 'summarize') {
           backend.summarize(m)
-            .then(t => { act.detail = t ? `${T.sumHdr}\n${t}` : T.sumNone })
+            .then(r => { act.detail = r.text ? `${T.sumHdr.replace(':', ` (${r.source === 'nvidia' ? 'NVIDIA AI' : 'Gemini'}):`)}\n${r.text}` : T.sumNone })
             .catch(() => { act.detail = T.sumNone })
             .finally(() => { if (screen.name === 'action' && screen.action === act) void render() })
         }

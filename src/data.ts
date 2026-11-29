@@ -18,7 +18,7 @@ export interface Backend {
   sendReply(msg: GlanceMessage, text: string): Promise<void>
   transcribe(wav: Uint8Array): Promise<string>
   draft(msg: GlanceMessage): Promise<{ text: string; source: 'gemini' | 'nvidia' | 'template' }>
-  summarize(msg: GlanceMessage): Promise<string | null>
+  summarize(msg: GlanceMessage): Promise<{ text: string | null; source: 'gemini' | 'nvidia' | 'unavailable' }>
   filteredCount(): number
 }
 
@@ -61,7 +61,7 @@ export class MockBackend implements Backend {
   async transcribe(_wav: Uint8Array) { return 'OK, I will update you after lunch. (mock STT)' }
   // No backend: fixed sample reply, labeled as a template in the UI. No AI here.
   async draft(msg: GlanceMessage) { return { text: msg.draftReply ?? '', source: 'template' as const } }
-  async summarize(_msg: GlanceMessage) { return null }
+  async summarize(_msg: GlanceMessage) { return { text: null, source: 'unavailable' as const } }
   filteredCount() { return 3 }
 }
 
@@ -110,7 +110,7 @@ export class HttpBackend implements Backend {
       body: JSON.stringify({ id: msg.id, body: msg.body }),
     })
     if (!r.ok) throw new Error(`summary ${r.status}`)
-    return (await r.json() as { text: string | null }).text
+    return await r.json() as { text: string | null; source: 'gemini' | 'nvidia' | 'unavailable' }
   }
   filteredCount() { return this.filtered }
 }
