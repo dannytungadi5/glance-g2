@@ -6,8 +6,18 @@ Main track: Messaging & News · Second track: Crypto & DeFi (watchbot) · Best T
 ## Concept
 Glance filters Telegram instead of forwarding it. Only messages from VIP chats, people, and
 keywords reach your G2, one card per message. Gestures: tap = skip/send, double-tap = suggested
-reply (written by Gemini), hold = voice reply (G2 mic PCM -> WAV -> STT -> confirm -> send), swipe up = contextual
-smart action (schedule -> reminder, link -> 3-point Gemini summary), swipe down = channel digest.
+reply (written by Gemini, NVIDIA AI as fallback), hold = voice reply (G2 mic PCM -> WAV -> STT -> confirm -> send), swipe up = contextual
+smart action (schedule -> reminder, link -> 3-point summary written by Gemini or the NVIDIA fallback), swipe down = channel digest.
+
+What Glance adds beyond a general assistant such as Even AI: a Telegram-specific filter (only your VIP people, chats and keywords) with a read-and-write loop, where every suggested or spoken reply is confirmed on the glasses before anything sends.
+
+## How to connect (as it works today)
+1. Run the Glance backend (`node server.mjs`) with a Telegram bot token (`BOT_TOKEN`). `GEMINI_API_KEY` is optional (an `NVIDIA_API_KEY` can act as fallback); without any AI key you get labeled template replies.
+2. Open the app on the glasses (the packaged .ehpk from GitHub Releases) or in the Even Hub simulator, pointed at the backend with the `?api=` URL.
+3. In Telegram, open @GlanceG2_bot and press Start. The bot answers with a short walkthrough.
+4. Send the bot a direct message, or forward it any message. It shows up as a card on the glasses.
+5. Double-tap for a suggested reply, hold for a voice reply, then confirm on the glasses. A reply to a DM lands back in that DM. A reply to a forwarded card goes to your bot DM, not the original chat.
+Full inbox sync needs the Telegram user API and is on the roadmap, not claimed here.
 
 ## Architecture
 ```
