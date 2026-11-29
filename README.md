@@ -77,7 +77,7 @@ In demo mode (no BOT_TOKEN) the endpoint returns sample lines and says so:
 ## Status
 Submitted to the hackathon (build 52017, under review; editable until Nov 30).
 - Build page: https://dorahacks.io/buidl/52017
-- Demo video (2:21, official simulator, live Telegram DM round-trip): https://youtu.be/HZP22OQvlUY
+- Demo video (2:18, official simulator, real Gemini suggested reply + link summary): https://youtu.be/zkHX0z7nJGA
 - Landing: https://glance-g2.pages.dev/
 - Packaged app (.ehpk): see GitHub Releases
 Tested on the official simulator 0.9.5 via its automation API: queue, draft replies,
