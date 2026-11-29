@@ -29,14 +29,14 @@ const T = {
     emptyA: 'Queue is clear.', emptyB: 'other messages filtered (not VIP).',
     transcribing: '...transcribing', sttFail: '!! STT failed. Retype on your phone or try again.',
     sendFail: '!! Send failed. Try again.',
+    noDraft: '(no draft)', drafting: '...drafting reply', draftAi: 'Suggested reply (Gemini):', draftTpl: 'Template reply (no AI backend):',
+    sumLoading: '...summarizing link', sumNone: 'Summary unavailable (backend has no AI key or the page could not be read).', sumHdr: 'Link summary:',
     footQ: 'tap skip · 2x reply · hold voice · swipe: action / digest',
     footC: 'tap SEND · swipe cancel', footD: 'tap back', footV: 'release to send',
     footA: 'tap run · swipe cancel', footE: 'swipe down digest · 2x exit',
     remind: 'REMIND ME', summarize: 'SUMMARIZE', market: 'MARKET DETAIL',
     remindTxt: (b: string, t: string) => `Remind me about this:\n"${b}"\n\nDetected: around ${t}.`,
-    summarizeTxt: 'Link summary, 3 points:\n1. (mock) Main point.\n2. Supporting data.\n3. Conclusion.',
     disclaimer: 'Not financial advice.',
-    detailHdr: 'Market detail (read-only):',
   },
   id: {
     sendQ: 'KIRIM BALASAN?', to: 'ke', voice: 'BALAS SUARA', recording: 'Merekam. Bicara sekarang,\nlepas tombol untuk ubah ke teks.',
@@ -44,14 +44,14 @@ const T = {
     emptyA: 'Antrean bersih.', emptyB: 'pesan lain difilter (bukan VIP).',
     transcribing: '...mengubah suara ke teks', sttFail: '!! STT gagal. Ketik ulang lewat HP atau coba lagi.',
     sendFail: '!! Gagal kirim. Coba lagi.',
+    noDraft: '(tidak ada draft)', drafting: '...menyusun balasan', draftAi: 'Saran balasan (Gemini):', draftTpl: 'Balasan templat (tanpa AI):',
+    sumLoading: '...meringkas tautan', sumNone: 'Ringkasan tidak tersedia.', sumHdr: 'Ringkasan tautan:',
     footQ: 'tap lewati · 2x balas · tahan suara · geser: aksi / digest',
     footC: 'tap KIRIM · geser batal', footD: 'tap kembali', footV: 'lepas untuk mengirim',
     footA: 'tap jalankan · geser batal', footE: 'geser bawah digest · 2x keluar',
     remind: 'INGATKAN', summarize: 'RINGKAS', market: 'DETAIL PASAR',
     remindTxt: (b: string, t: string) => `Ingatkan aku soal ini:\n"${b}"\n\nTerdeteksi: sekitar jam ${t}.`,
-    summarizeTxt: 'Ringkasan 3 poin dari tautan:\n1. (mock) Poin utama artikel.\n2. Data pendukung.\n3. Kesimpulan.',
     disclaimer: 'Bukan saran finansial.',
-    detailHdr: 'Detail pasar (read-only):',
   },
 }[LANG]
 let pcmChunks: Uint8Array[] = []
@@ -101,10 +101,11 @@ function short(text: string, n: number) {
 function view(): { h: string; b: string; f: string } {
   if (screen.name === 'confirm') {
     const m = screen.msg
-    const draft = m.draftReply ?? '(tidak ada draft)'
+    const draft = m.draftReply ?? T.noDraft
+    const label = m.draftSource === 'gemini' ? `${T.draftAi}\n` : m.draftSource === 'template' ? `${T.draftTpl}\n` : ''
     return {
       h: T.sendQ,
-      b: `${T.to} ${m.sender} (${m.chat}):\n"${short(m.body, 70)}"\n\n${draft}`,
+      b: `${T.to} ${m.sender} (${m.chat}):\n"${short(m.body, 70)}"\n\n${label}${draft}`,
       f: FOOT_CONFIRM,
     }
   }
@@ -164,6 +165,8 @@ function next() {
 
 async function sendDraft() {
   if (screen.name !== 'confirm' || sending) return
+  const dr = screen.msg.draftReply
+  if (!dr || dr === T.drafting || dr === T.transcribing || dr === T.noDraft || dr === T.sttFail) return // nothing real to send yet
   sending = true
   try {
     await backend.sendReply(screen.msg, screen.msg.draftReply ?? '')
@@ -217,14 +220,14 @@ function detectAction(m: GlanceMessage): SmartAction | null {
     return {
       kind: 'summarize',
       label: T.summarize,
-      detail: T.summarizeTxt,
+      detail: T.sumLoading,
     }
   }
   return null
 }
 
 function watchbotDetail(m: GlanceMessage): string {
-  return `${m.body}\n\n---\n${T.detailHdr}\nOdds: 62% (+5)\nVolume 24h: $1.2M\nLiquidity: $340k\n\n${T.disclaimer}`
+  return `${m.body}\n\n---\n${T.disclaimer}`
 }
 
 // CLICK_EVENT is 0 and protobuf omits zero fields, so a tap arrives with
@@ -247,8 +250,15 @@ bridge.onEvenHubEvent(event => {
   // on any other screen = back to queue
   if (sysType === OsEventTypeList.DOUBLE_CLICK_EVENT || textType === OsEventTypeList.DOUBLE_CLICK_EVENT) {
     if (screen.name === 'queue') {
-      if (queue.length && queue[index].draftReply && queue[index].kind !== 'channel' && queue[index].kind !== 'watchbot') {
-        screen = { name: 'confirm', msg: queue[index] }; void render(); return
+      if (queue.length && queue[index].kind !== 'channel' && queue[index].kind !== 'watchbot') {
+        const msg = queue[index]
+        msg.draftReply = T.drafting; msg.draftSource = undefined
+        screen = { name: 'confirm', msg }; void render()
+        backend.draft(msg)
+          .then(r => { msg.draftReply = r.text; msg.draftSource = r.source })
+          .catch(() => { msg.draftReply = T.noDraft })
+          .finally(() => { if (screen.name === 'confirm' && screen.msg === msg) void render() })
+        return
       }
       bridge.shutDownPageContainer(1); return
     }
@@ -275,7 +285,7 @@ bridge.onEvenHubEvent(event => {
       const wav = pcmToWav(pcmChunks)
       pcmChunks = []
       // PCM -> backend STT -> transcript becomes the draft for confirmation
-      msg.draftReply = T.transcribing
+      msg.draftReply = T.transcribing; msg.draftSource = undefined
       screen = { name: 'confirm', msg }
       void render()
       backend.transcribe(wav)
@@ -299,7 +309,16 @@ bridge.onEvenHubEvent(event => {
         void render(); return
       }
       const act = detectAction(m)
-      if (act) { screen = { name: 'action', msg: m, action: act }; void render(); return }
+      if (act) {
+        screen = { name: 'action', msg: m, action: act }; void render()
+        if (act.kind === 'summarize') {
+          backend.summarize(m)
+            .then(t => { act.detail = t ? `${T.sumHdr}\n${t}` : T.sumNone })
+            .catch(() => { act.detail = T.sumNone })
+            .finally(() => { if (screen.name === 'action' && screen.action === act) void render() })
+        }
+        return
+      }
     }
   }
 

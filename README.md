@@ -5,9 +5,9 @@ Main track: Messaging & News · Second track: Crypto & DeFi (watchbot) · Best T
 
 ## Concept
 Glance filters Telegram instead of forwarding it. Only messages from VIP chats, people, and
-keywords reach your G2, one card per message. Gestures: tap = skip/send, double-tap = AI draft
-reply, hold = voice reply (G2 mic PCM -> WAV -> STT -> confirm -> send), swipe up = contextual
-smart action (schedule -> reminder, link -> summary), swipe down = channel digest.
+keywords reach your G2, one card per message. Gestures: tap = skip/send, double-tap = suggested
+reply (written by Gemini), hold = voice reply (G2 mic PCM -> WAV -> STT -> confirm -> send), swipe up = contextual
+smart action (schedule -> reminder, link -> 3-point Gemini summary), swipe down = channel digest.
 
 ## Architecture
 ```
@@ -17,7 +17,10 @@ G2 <--BLE--> Even Hub app (WebView) --> this plugin (Vite + TS + even_hub_sdk 0.
                                           |
                                    server.mjs (node, zero dependencies)
                                      - BOT_TOKEN       -> Telegram Bot API (bot DMs -> queue, replies -> sendMessage)
-                                     - GEMINI_API_KEY  -> /api/stt WAV transcription (free tier); mock without it
+                                     - GEMINI_API_KEY  -> /api/stt transcription, /api/draft suggested reply,
+                                                          /api/summary link summary (free tier)
+                                       without a key: STT is a mock, /api/draft returns a fixed template
+                                       (labeled "Template reply" on the glasses), /api/summary says unavailable
 ```
 API keys never live in the glasses plugin (hackathon rule). Message contents are in-memory only.
 
@@ -38,9 +41,17 @@ Full state coverage: queue, confirm (with original-message quote), voice recordi
 action, digest (with loading), empty, and send-error (retry without losing the draft).
 
 ## Privacy & safety
-- Message contents are never persisted (backend memory only).
+- Message contents are never persisted (backend memory only). With a Gemini key set, the message text
+  you act on (and a linked page, for summaries) is sent to Google's Gemini API to write the reply or summary.
 - Watchbot is read-only: "not financial advice".
-- Every reply from the glasses ALWAYS passes a confirmation screen before sending.
+- Every reply from the glasses (suggested or voice) ALWAYS passes a confirmation screen before sending.
+
+## What is AI and what is not, honestly
+- Suggested reply (double-tap): a real Gemini call (`POST /api/draft`, model `gemini-3.8-flash` with fallbacks). If the backend has no key or Gemini fails, you get a fixed template, labeled as such on the glasses.
+- Link summary (swipe up on a message with a link): the backend fetches the page and Gemini writes 3 points (`POST /api/summary`). Without a key it says the summary is unavailable. It never invents one.
+- Voice reply: Gemini or local Whisper speech-to-text of the G2 microphone audio.
+- Reminder offer: rule-based time/day detection, not AI.
+- Watchbot detail: shows the alert text as received, plus a not-financial-advice line. No numbers are added.
 
 ## Telegram coverage, honestly
 The Bot API cannot read a user's inbox. What reaches the glasses today:
@@ -71,7 +82,7 @@ Submitted to the hackathon (build 52017, under review; editable until Nov 30).
 - Packaged app (.ehpk): see GitHub Releases
 Tested on the official simulator 0.9.5 via its automation API: queue, draft replies,
 voice -> STT -> send (HTTP end-to-end), smart actions, digest, error path. Zero console errors.
-Backend endpoint suite: `node test-backend.mjs` (17 checks, no keys needed). See TESTING.md.
+Backend endpoint suite: `node test-backend.mjs` (21 checks, no keys needed). See TESTING.md.
 
 ## Feature requests (APIs we used)
 

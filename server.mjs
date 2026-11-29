@@ -3,7 +3,9 @@
 //   default            mock data (demo / simulator testing)
 //   BOT_TOKEN=xxx      live Telegram Bot API: DMs to the bot become queue items,
 //                      replies from glasses are sent back via sendMessage.
-//   GEMINI_API_KEY=xx  /api/stt transcribes real WAV via Gemini (free tier)
+//   GEMINI_API_KEY=xx  /api/stt transcribes real WAV via Gemini (free tier);
+//                      /api/draft writes a suggested reply with Gemini;
+//                      /api/summary summarizes a link with Gemini
 //   WHISPER=1          /api/stt transcribes locally via faster-whisper (stt.py)
 //   SAMPLE_WAV=path    demo mode: transcribe this file instead of the posted audio
 //                      (the headless simulator has no microphone; the STT pipeline
@@ -32,6 +34,8 @@ const mockMessages = [
     body: 'The revised contract is in your email. Let me know if anything needs changing.', draftReply: 'Got it, I\'ll review and let you know.' },
   { id: 'm5', sender: 'Crypto News ID', chat: 'Channel', time: '19:22', vip: false, kind: 'channel',
     body: 'Evening brief: funding rates normal, BTC dominance stable, L2 gas fees down this week.' },
+  { id: 'm6', sender: 'Builder Community', chat: 'Links', time: '19:10', vip: true, kind: 'group',
+    body: 'Good read on smart glasses: https://en.wikipedia.org/wiki/Smart_glasses' },
 ]
 const mockDigest = [
   'Crypto News ID (14 msgs): sideways market, no major news; L2 gas down.',
@@ -54,6 +58,8 @@ const welcomeText = [
   '',
   'Try it now: forward any message to me.',
 ].join('\n')
+
+const TEMPLATE_DRAFT = 'Got it, I will get back to you in a bit.'
 
 // live telegram state (in-memory only)
 const liveQueue = []           // GlanceMessage items from Telegram
@@ -103,7 +109,7 @@ function toGlance(msg) {
     id, sender, chat,
     time: t.toTimeString().slice(0, 5), vip: true, kind: msg.chat.type === 'private' ? 'dm' : 'group',
     body: String(msg.text || '').slice(0, 300),
-    draftReply: 'Got it, I will get back to you in a bit.',
+    draftReply: TEMPLATE_DRAFT,
   }
 }
 
@@ -141,6 +147,64 @@ async function sttGemini(wav) {
   const text = j?.candidates?.[0]?.content?.parts?.[0]?.text
   if (!text) throw new Error('gemini: no transcript')
   return text.trim()
+}
+
+
+// Calls Gemini; retries on overload and falls back to the "latest flash" alias.
+async function gemini(parts, maxTokens = 200) {
+  const models = [GEMINI_MODEL, 'gemini-3-flash-preview', 'gemini-flash-latest']
+  let lastErr = 'empty response'
+  for (const model of models) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let r
+      try { r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_API_KEY },
+        signal: AbortSignal.timeout(10000),
+        body: JSON.stringify({ contents: [{ parts }], generationConfig: { maxOutputTokens: maxTokens + 700 } }), // headroom: Gemini 3 models spend tokens on thinking
+      }) } catch (e) { lastErr = e.message; break }
+      const j = await r.json().catch(() => ({}))
+      const text = j?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('').trim()
+      if (text) return text
+      lastErr = j?.error?.message || 'empty response'
+      if (r.status !== 503 && r.status !== 429) break
+      await new Promise(res => setTimeout(res, 800 * (attempt + 1)))
+    }
+  }
+  throw new Error('gemini: ' + lastErr)
+}
+
+// Suggested reply: real Gemini call when a key is set; otherwise a fixed template, flagged as such.
+async function draftReply({ sender, chat, body }) {
+  if (!GEMINI_API_KEY) return { text: TEMPLATE_DRAFT, source: 'template' }
+  const text = await gemini([{ text:
+    'You write a short reply (max 20 words, same language as the message, plain text, no quotes) that the user could send to this chat message. ' +
+    'Do not promise anything specific the message does not ask for.\n\n' +
+    `From: ${String(sender).slice(0, 60)} (${String(chat).slice(0, 60)})\nMessage: ${String(body).slice(0, 500)}` }], 80)
+  return { text: text.replace(/^["']|["']$/g, '').slice(0, 200), source: 'gemini' }
+}
+
+function isPublicHttpUrl(u) {
+  try {
+    const x = new URL(u)
+    if (x.protocol !== 'http:' && x.protocol !== 'https:') return false
+    const h = x.hostname
+    return !(h === 'localhost' || /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.|\[)/.test(h) || h.endsWith('.local') || h.endsWith('.internal'))
+  } catch { return false }
+}
+
+// Link summary: fetch the page text, ask Gemini for 3 points. Without a key: no summary (never fake).
+async function summarizeLink(body) {
+  const m = String(body).match(/https?:\/\/[^\s)>\]]+/i)
+  if (!m) throw new Error('no link in message')
+  if (!GEMINI_API_KEY) return { text: null, source: 'unavailable', url: m[0] }
+  if (!isPublicHttpUrl(m[0])) throw new Error('link not allowed')
+  const r = await fetch(m[0], { redirect: 'follow', signal: AbortSignal.timeout(8000), headers: { 'user-agent': 'GlanceBot/0.1' } })
+  if (!r.ok) throw new Error('page returned ' + r.status)
+  const html = (await r.text()).slice(0, 200000)
+  const page = html.replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 6000)
+  if (page.length < 80) throw new Error('page has no readable text')
+  const text = await gemini([{ text: 'Summarize this web page in exactly 3 short numbered points (max 15 words each). Plain text.\n\n' + page }], 500)
+  return { text, source: 'gemini', url: m[0] }
 }
 
 async function sttWhisper(wav) {
@@ -191,6 +255,20 @@ const server = http.createServer(async (req, res) => {
       if (BOT_TOKEN && byId.has(body.id)) await tg('sendMessage', { chat_id: byId.get(body.id), text: body.text })
       console.log(`reply ${body.id}: ${String(body.text).slice(0, 60)}`)
       return json(200, { ok: true, delivered: !!(BOT_TOKEN && byId.has(body.id)) })
+    }
+    if (req.url === '/api/draft' && req.method === 'POST') {
+      const body = JSON.parse(await readBody(req))
+      const m = liveQueue.find(x => x.id === body.id)
+      const src = m || body
+      if (!src.body) return json(400, { error: 'body required' })
+      try { return json(200, await draftReply(src)) }
+      catch (e) { console.error(e.message); return json(200, { text: TEMPLATE_DRAFT, source: 'template', error: 'gemini failed' }) }
+    }
+    if (req.url === '/api/summary' && req.method === 'POST') {
+      const body = JSON.parse(await readBody(req))
+      const m = liveQueue.find(x => x.id === body.id)
+      try { return json(200, await summarizeLink((m || body).body || '')) }
+      catch (e) { console.error(e.message); return json(200, { text: null, source: 'unavailable', error: e.message }) }
     }
     if (req.url === '/api/stt' && req.method === 'POST') {
       const wav = await readBody(req, true)

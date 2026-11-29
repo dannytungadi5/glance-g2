@@ -9,6 +9,7 @@ export interface GlanceMessage {
   vip: boolean
   kind: 'dm' | 'group' | 'channel' | 'watchbot'
   draftReply?: string
+  draftSource?: 'gemini' | 'template'
 }
 
 export interface Backend {
@@ -16,6 +17,8 @@ export interface Backend {
   fetchDigest(): Promise<string[]>
   sendReply(msg: GlanceMessage, text: string): Promise<void>
   transcribe(wav: Uint8Array): Promise<string>
+  draft(msg: GlanceMessage): Promise<{ text: string; source: 'gemini' | 'template' }>
+  summarize(msg: GlanceMessage): Promise<string | null>
   filteredCount(): number
 }
 
@@ -55,7 +58,10 @@ export class MockBackend implements Backend {
   async fetchQueue() { return MOCK_MESSAGES.slice() }
   async fetchDigest() { return MOCK_DIGEST.slice() }
   async sendReply(_msg: GlanceMessage, _text: string) { /* mock: no-op */ }
-  async transcribe(_wav: Uint8Array) { return 'Oke, aku kabari lagi setelah makan siang. (mock STT)' }
+  async transcribe(_wav: Uint8Array) { return 'OK, I will update you after lunch. (mock STT)' }
+  // No backend: fixed sample reply, labeled as a template in the UI. No AI here.
+  async draft(msg: GlanceMessage) { return { text: msg.draftReply ?? '', source: 'template' as const } }
+  async summarize(_msg: GlanceMessage) { return null }
   filteredCount() { return 3 }
 }
 
@@ -89,6 +95,22 @@ export class HttpBackend implements Backend {
     })
     if (!r.ok) throw new Error(`stt ${r.status}`)
     return (await r.json() as { text: string }).text
+  }
+  async draft(msg: GlanceMessage) {
+    const r = await fetch(`${this.base}/api/draft`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: msg.id, sender: msg.sender, chat: msg.chat, body: msg.body }),
+    })
+    if (!r.ok) throw new Error(`draft ${r.status}`)
+    return await r.json() as { text: string; source: 'gemini' | 'template' }
+  }
+  async summarize(msg: GlanceMessage) {
+    const r = await fetch(`${this.base}/api/summary`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: msg.id, body: msg.body }),
+    })
+    if (!r.ok) throw new Error(`summary ${r.status}`)
+    return (await r.json() as { text: string | null }).text
   }
   filteredCount() { return this.filtered }
 }

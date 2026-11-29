@@ -30,7 +30,7 @@ const j = (r) => r.json()
 {
   const r = await fetch(BASE + '/api/queue').then(j)
   check('queue: mock mode', r.mode === 'mock')
-  check('queue: 5 mock messages', r.messages.length === 5, `got ${r.messages.length}`)
+  check('queue: 6 mock messages', r.messages.length === 6, `got ${r.messages.length}`)
   const m = r.messages[0]
   check('queue: message shape', ['id', 'sender', 'chat', 'time', 'vip', 'kind', 'body'].every(k => k in m))
   check('queue: vip filter flags present', r.messages.some(x => x.vip === true) && r.messages.some(x => x.vip === false))
@@ -57,6 +57,21 @@ const j = (r) => r.json()
   const r = await fetch(BASE + '/api/stt', { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: Buffer.alloc(2048, 1) }).then(j)
   check('stt: returns text', typeof r.text === 'string' && r.text.length > 0)
   check('stt: mock backend flagged honestly', r.stt === 'mock')
+}
+
+// draft: without a key it is a template and says so (never claims AI)
+{
+  const r = await fetch(BASE + '/api/draft', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sender: 'Dina', chat: 'Family', body: 'Lunch tomorrow at 12?' }) }).then(j)
+  check('draft: returns text', typeof r.text === 'string' && r.text.length > 0)
+  check('draft: flagged template without key', r.source === 'template')
+  const r2 = await fetch(BASE + '/api/draft', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+  check('draft: 400 without body', r2.status === 400)
+}
+
+// summary: no key -> unavailable, never a fake summary
+{
+  const r = await fetch(BASE + '/api/summary', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ body: 'read https://example.com/a' }) }).then(j)
+  check('summary: unavailable without key', r.source === 'unavailable' && r.text === null)
 }
 
 // error paths
