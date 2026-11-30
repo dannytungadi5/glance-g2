@@ -189,8 +189,13 @@ async function cached(key, fn) {
 }
 
 // Calls Gemini; rolls across models, retries on overload.
+// A model that times out or is overloaded is skipped for a minute, so one slow model costs one wait, not one per tap.
+const modelDownUntil = new Map()
+const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS || 5000)
 async function gemini(parts, maxTokens = 200) {
-  const models = [GEMINI_MODEL, 'gemini-3-flash-preview', 'gemini-flash-latest']
+  const all = [GEMINI_MODEL, 'gemini-3-flash-preview', 'gemini-flash-latest']
+  const up = all.filter(m => (modelDownUntil.get(m) || 0) < Date.now())
+  const models = up.length ? up : all
   let lastErr = 'empty response'
   for (const model of models) {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -198,14 +203,15 @@ async function gemini(parts, maxTokens = 200) {
       let r
       try { r = await fetch(`${GEMINI_BASE}/models/${model}:generateContent`, {
         method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_API_KEY },
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS),
         body: JSON.stringify({ contents: [{ parts }], generationConfig: { maxOutputTokens: maxTokens + 700 } }), // headroom: Gemini 3 models spend tokens on thinking
-      }) } catch (e) { lastErr = e.message; break }
+      }) } catch (e) { lastErr = e.message; modelDownUntil.set(model, Date.now() + 60000); break }
       const j = await r.json().catch(() => ({}))
       const text = j?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('').trim()
       if (text) return text
       lastErr = j?.error?.message || 'empty response'
       if (r.status !== 503 && r.status !== 429) break
+      if (r.status === 503) { modelDownUntil.set(model, Date.now() + 60000); break }
       await new Promise(res => setTimeout(res, 800 * (attempt + 1)))
     }
   }

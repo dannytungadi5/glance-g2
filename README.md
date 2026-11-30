@@ -106,6 +106,6 @@ Things the APIs behind Glance are missing, passed on to their teams as the hacka
 
 
 ## AI providers, cache and rate limit (backend)
-- `GEMINI_API_KEY` (free tier) is tried first, rolling across models. `NVIDIA_API_KEY` (free build.nvidia.com key) is an optional fallback, rolling across `NVIDIA_MODELS`.
+- `GEMINI_API_KEY` (free tier) is tried first, rolling across models (each call times out after 5 s, `GEMINI_TIMEOUT_MS`; a model that times out or is overloaded is skipped for 60 s). `NVIDIA_API_KEY` (free build.nvidia.com key) is an optional fallback, rolling across `NVIDIA_MODELS`.
 - Answers for `/api/draft` and `/api/summary` are cached for 1 hour; a limiter keeps Gemini calls under `GEMINI_PER_MIN` (default 4) per minute.
 - Labels stay honest: no provider available gives a labeled template (draft) or "unavailable" (summary). Never a fake AI answer.
