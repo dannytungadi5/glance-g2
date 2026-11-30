@@ -51,8 +51,8 @@ video and on the landing page.
 
 - Real G2 hardware (no device on the team; the hackathon explicitly allows
   simulator-only builds).
-- Live Telegram round-trip in CI (needs a bot token and a human DM; demoed in
-  the video instead). The /start and /help onboarding reply is bot-side and is
+- Live Telegram round-trip in CI (needs a bot token and a human DM; the v3 demo
+  video showed one, the current v4 video shows the simulator only). The /start and /help onboarding reply is bot-side and is
   covered the same way: code path reviewed, not asserted in CI.
 - On-device microphone latency for voice replies.
 

@@ -85,7 +85,7 @@ In demo mode (no BOT_TOKEN) the endpoint returns sample lines and says so:
 ```
 
 ## Status
-Submitted to the hackathon (build 52017, under review; editable until Nov 30).
+Submitted to the hackathon (build 52017, under review; edits closed Nov 30, 03:59 WITA).
 - Build page: https://dorahacks.io/buidl/52017
 - Demo video (2:18, official simulator, real Gemini suggested reply + link summary): https://youtu.be/zkHX0z7nJGA
 - Landing: https://glance-g2.pages.dev/
